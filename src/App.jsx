@@ -457,6 +457,7 @@ function App() {
   const [aiLanguage, setAiLanguage] = useState(() => loadStorage("pm_aiLanguage", "Japanese"));
   const [currentPdfUrl, setCurrentPdfUrl] = useState(null);
   const [savedPdfIds, setSavedPdfIds] = useState({});
+  const [pdfSyncStatus, setPdfSyncStatus] = useState("");
 
   const [isReadingMode, setIsReadingMode] = useState(false);
   const [readingPages, setReadingPages] = useState(null);
@@ -1154,7 +1155,7 @@ function App() {
     saveStorage(`pm_lastPaperId_${modeKey}`, paper.id);
     isEditingMemoRef.current = false;
     setIsAdding(false); setIsMobileMenuOpen(false); setSelectedPaper(paper);
-    setActiveFolder(paper.folder || ""); setCurrentPdfUrl(null);
+    setActiveFolder(paper.folder || ""); setCurrentPdfUrl(null); setPdfSyncStatus("");
     setMemoText(paper.memo || ""); setMemoStatus(""); setHighlights(paper.highlights || []);
     let latestPaper = paper;
 
@@ -1167,11 +1168,12 @@ function App() {
           setPapers(prev => prev.map(p => (p.id === latestPaper.id ? latestPaper : p)));
         }
       } catch (e) { console.error("Failed to fetch latest paper:", e); }
-     try {
+      try {
         const savedFile = await getPdfLocally(paper.id);
         if (savedFile) {
           setCurrentPdfUrl(URL.createObjectURL(savedFile));
           if (!latestPaper.pdfUrl) {
+            setPdfSyncStatus("☁️ Syncing...");
             const storageRef = ref(storage, `papers/${paper.id}.pdf`);
             uploadBytes(storageRef, savedFile)
               .then(() => getDownloadURL(storageRef))
@@ -1179,15 +1181,26 @@ function App() {
                 await updateDoc(doc(db, "papers", paper.id), { pdfUrl });
                 setSelectedPaper(prev => (prev && prev.id === paper.id ? { ...prev, pdfUrl } : prev));
                 setPapers(prev => prev.map(p => (p.id === paper.id ? { ...p, pdfUrl } : p)));
+                setPdfSyncStatus("☁️ Synced");
               })
-              .catch((err) => console.error("Auto-sync PDF failed:", err));
+              .catch((err) => {
+                console.error("Auto-sync PDF failed:", err);
+                setPdfSyncStatus("⚠️ Sync failed");
+              });
+          } else {
+            setPdfSyncStatus("☁️");
           }
         } else if (latestPaper.pdfUrl) {
           setCurrentPdfUrl(latestPaper.pdfUrl);
+          setPdfSyncStatus("☁️");
         }
       } catch {
-        if (latestPaper.pdfUrl) setCurrentPdfUrl(latestPaper.pdfUrl);
+        if (latestPaper.pdfUrl) {
+          setCurrentPdfUrl(latestPaper.pdfUrl);
+          setPdfSyncStatus("☁️");
+        }
       }
+    }
 
     if (latestPaper.chat && latestPaper.chat.length > 0 && !options.forceRefresh) {
       setChat(latestPaper.chat);
@@ -1286,8 +1299,10 @@ ${extractedText}`;
   const handleViewerPdfLoad = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
+    e.target.value = '';
     setCurrentPdfUrl(URL.createObjectURL(file));
     if (selectedPaper && isPersonalMode) {
+      setPdfSyncStatus("☁️ Uploading...");
       try {
         await savePdfLocally(selectedPaper.id, file);
         setSavedPdfIds(prev => ({ ...prev, [selectedPaper.id]: true }));
@@ -1297,7 +1312,12 @@ ${extractedText}`;
         await updateDoc(doc(db, "papers", selectedPaper.id), { pdfUrl });
         setSelectedPaper(prev => (prev && prev.id === selectedPaper.id ? { ...prev, pdfUrl } : prev));
         setPapers(prev => prev.map(p => (p.id === selectedPaper.id ? { ...p, pdfUrl } : p)));
-      } catch (err) { console.error("Storage upload failed:", err); }
+        setPdfSyncStatus("☁️ Synced");
+      } catch (err) {
+        console.error("Storage upload failed:", err);
+        setPdfSyncStatus("⚠️ Sync failed");
+        alert("Cloud upload failed: " + err.message);
+      }
     }
   };
 
@@ -1317,6 +1337,7 @@ ${extractedText}`;
       const docRef = await addDoc(collection(db, "papers"), { title: newTitle, abstract: newAbstract, memo: "", folder: folderName, highlights: [], createdAt: new Date() });
       let pdfUrl = "";
       if (pendingPdfFile) {
+        setLoadingMessage("Uploading PDF to cloud storage...");
         await savePdfLocally(docRef.id, pendingPdfFile);
         const storageRef = ref(storage, `papers/${docRef.id}.pdf`);
         await uploadBytes(storageRef, pendingPdfFile);
@@ -1553,6 +1574,11 @@ ${extractedText}`;
               <>
                 <button onClick={() => setIsReadingMode(false)} style={{ padding: '4px 9px', fontSize: '12px', borderRadius: '5px', border: '1px solid #ccc', cursor: 'pointer', fontWeight: !isReadingMode ? 'bold' : 'normal', backgroundColor: !isReadingMode ? '#007bff' : '#fff', color: !isReadingMode ? '#fff' : '#333' }}>📄 PDF</button>
                 <button onClick={handleToggleReadingMode} style={{ padding: '4px 9px', fontSize: '12px', borderRadius: '5px', border: '1px solid #ccc', cursor: 'pointer', fontWeight: isReadingMode ? 'bold' : 'normal', backgroundColor: isReadingMode ? '#007bff' : '#fff', color: isReadingMode ? '#fff' : '#333' }}>📖 Reading</button>
+                <label style={{ padding: '4px 8px', fontSize: '12px', borderRadius: '5px', border: '1px solid #ccc', backgroundColor: '#fff', color: '#555', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }} title="Replace or re-upload PDF">
+                  🔄
+                  <input type="file" accept="application/pdf" onChange={handleViewerPdfLoad} style={{ display: 'none' }} />
+                </label>
+                {pdfSyncStatus && <span style={{ fontSize: '11px', color: '#666', marginLeft: '2px' }}>{pdfSyncStatus}</span>}
               </>
             )}
           </div>
