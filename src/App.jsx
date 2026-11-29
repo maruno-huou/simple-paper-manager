@@ -517,7 +517,7 @@ function App() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [chat, loading, mobileTab]);
+
 
   useEffect(() => { setReadingPages(null); setIsReadingMode(false); setReadingProgress(""); }, [currentPdfUrl]);
 
@@ -1218,6 +1218,13 @@ function App() {
     const question = inputText;
     const newChat = [...chat, { role: 'user', text: question }];
     await updateChatForPaper(selectedPaper.id, newChat);
+const handleSendMessage = async () => {
+    if (!inputText.trim() || !selectedPaper) return;
+    const question = inputText;
+    const newChat = [...chat, { role: 'user', text: question }];
+    await updateChatForPaper(selectedPaper.id, newChat);
+    setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
+    setInputText(""); setLoading(true); setLoadingMessage("Gemini is generating an answer...");
     setInputText(""); setLoading(true); setLoadingMessage("Gemini is generating an answer...");
     try {
       const plainMemo = memoText.replace(/<[^>]+>/g, " ").trim();
