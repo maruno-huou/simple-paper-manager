@@ -1167,17 +1167,27 @@ function App() {
           setPapers(prev => prev.map(p => (p.id === latestPaper.id ? latestPaper : p)));
         }
       } catch (e) { console.error("Failed to fetch latest paper:", e); }
-      try {
+     try {
         const savedFile = await getPdfLocally(paper.id);
         if (savedFile) {
           setCurrentPdfUrl(URL.createObjectURL(savedFile));
+          if (!latestPaper.pdfUrl) {
+            const storageRef = ref(storage, `papers/${paper.id}.pdf`);
+            uploadBytes(storageRef, savedFile)
+              .then(() => getDownloadURL(storageRef))
+              .then(async (pdfUrl) => {
+                await updateDoc(doc(db, "papers", paper.id), { pdfUrl });
+                setSelectedPaper(prev => (prev && prev.id === paper.id ? { ...prev, pdfUrl } : prev));
+                setPapers(prev => prev.map(p => (p.id === paper.id ? { ...p, pdfUrl } : p)));
+              })
+              .catch((err) => console.error("Auto-sync PDF failed:", err));
+          }
         } else if (latestPaper.pdfUrl) {
           setCurrentPdfUrl(latestPaper.pdfUrl);
         }
       } catch {
         if (latestPaper.pdfUrl) setCurrentPdfUrl(latestPaper.pdfUrl);
       }
-    }
 
     if (latestPaper.chat && latestPaper.chat.length > 0 && !options.forceRefresh) {
       setChat(latestPaper.chat);
