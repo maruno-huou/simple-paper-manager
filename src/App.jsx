@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { initializeApp } from 'firebase/app';
 import { initializeFirestore, collection, getDocs, getDoc, addDoc, updateDoc, deleteDoc, doc, onSnapshot } from 'firebase/firestore';
+import { getStorage, ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.mjs?url';
@@ -55,20 +56,12 @@ const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
 };
 const app = initializeApp(firebaseConfig);
 const db = initializeFirestore(app, { experimentalForceLongPolling: true });
+const storage = getStorage(app);
 const genAI = new GoogleGenerativeAI(import.meta.env.VITE_GEMINI_API_KEY);
-
-const loadStorage = (key, fallback) => {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw !== null ? JSON.parse(raw) : fallback;
-  } catch { return fallback; }
-};
-const saveStorage = (key, value) => {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
-};
 
 const detectIOS = () => {
   if (typeof navigator === "undefined") return false;
@@ -1174,6 +1167,7 @@ function App() {
     try {
       await deleteDoc(doc(db, "papers", paper.id));
       await deletePdfLocally(paper.id);
+try { await deleteObject(ref(storage, `papers/${paper.id}.pdf`)); } catch {}
       if (selectedPaper?.id === paper.id) { setSelectedPaper(null); saveStorage(`pm_lastPaperId_${modeKey}`, null); }
       setChatHistoryMap(prev => { const n = { ...prev }; delete n[paper.id]; return n; });
       await fetchPapers();
@@ -1215,9 +1209,14 @@ function App() {
       } catch (e) { console.error("Failed to fetch latest paper:", e); }
       try {
         const savedFile = await getPdfLocally(paper.id);
-        if (savedFile) setCurrentPdfUrl(URL.createObjectURL(savedFile));
-      } catch {}
-    }
+        if (savedFile) {
+          setCurrentPdfUrl(URL.createObjectURL(savedFile));
+        } else if (latestPaper.pdfUrl) {
+          setCurrentPdfUrl(latestPaper.pdfUrl);
+        }
+      } catch {
+        if (latestPaper.pdfUrl) setCurrentPdfUrl(latestPaper.pdfUrl);
+      }
 
     if (latestPaper.chat && latestPaper.chat.length > 0 && !options.forceRefresh) {
       setChat(latestPaper.chat);
@@ -1313,12 +1312,21 @@ ${extractedText}`;
     await processPdfFile(file);
   };
 
-  const handleViewerPdfLoad = async (e) => {
+ const handleViewerPdfLoad = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
     setCurrentPdfUrl(URL.createObjectURL(file));
     if (selectedPaper && isPersonalMode) {
-      try { await savePdfLocally(selectedPaper.id, file); setSavedPdfIds(prev => ({ ...prev, [selectedPaper.id]: true })); } catch {}
+      try {
+        await savePdfLocally(selectedPaper.id, file);
+        setSavedPdfIds(prev => ({ ...prev, [selectedPaper.id]: true }));
+        const storageRef = ref(storage, `papers/${selectedPaper.id}.pdf`);
+        await uploadBytes(storageRef, file);
+        const pdfUrl = await getDownloadURL(storageRef);
+        await updateDoc(doc(db, "papers", selectedPaper.id), { pdfUrl });
+        setSelectedPaper(prev => (prev && prev.id === selectedPaper.id ? { ...prev, pdfUrl } : prev));
+        setPapers(prev => prev.map(p => (p.id === selectedPaper.id ? { ...p, pdfUrl } : p)));
+      } catch (err) { console.error("Storage upload failed:", err); }
     }
   };
 
@@ -1334,10 +1342,17 @@ ${extractedText}`;
       return;
     }
     setLoading(true); setLoadingMessage("Saving to database...");
-    try {
+  try {
       const docRef = await addDoc(collection(db, "papers"), { title: newTitle, abstract: newAbstract, memo: "", folder: folderName, highlights: [], createdAt: new Date() });
-      const newPaper = { id: docRef.id, title: newTitle, abstract: newAbstract, memo: "", folder: folderName, highlights: [] };
-      if (pendingPdfFile) await savePdfLocally(docRef.id, pendingPdfFile);
+      let pdfUrl = "";
+      if (pendingPdfFile) {
+        await savePdfLocally(docRef.id, pendingPdfFile);
+        const storageRef = ref(storage, `papers/${docRef.id}.pdf`);
+        await uploadBytes(storageRef, pendingPdfFile);
+        pdfUrl = await getDownloadURL(storageRef);
+        await updateDoc(doc(db, "papers", docRef.id), { pdfUrl });
+      }
+      const newPaper = { id: docRef.id, title: newTitle, abstract: newAbstract, memo: "", folder: folderName, highlights: [], pdfUrl };
       setNewTitle(""); setNewAbstract(""); setNewFolder(""); setPendingPdfFile(null); setIsAdding(false);
       setExpandedFolders(prev => ({ ...prev, [folderName]: true }));
       await fetchPapers();
@@ -1411,7 +1426,7 @@ ${extractedText}`;
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', overflow: 'hidden', flex: 1 }}>
-                <span style={{ fontSize: '12px', flexShrink: 0 }}>{savedPdfIds[paper.id] ? '📄' : '📝'}</span>
+                <span style={{ fontSize: '12px', flexShrink: 0 }}>{savedPdfIds[paper.id] || paper.pdfUrl ? '📄' : '📝'}</span>
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{paper.title}</span>
               </div>
               <button onClick={(e) => { e.stopPropagation(); setOpenMenuId(openMenuId === paperMenuKey ? null : paperMenuKey); }} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px 6px', fontSize: '15px', color: '#666', flexShrink: 0 }}>⋮</button>
