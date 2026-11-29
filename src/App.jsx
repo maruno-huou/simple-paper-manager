@@ -63,6 +63,16 @@ const db = initializeFirestore(app, { experimentalForceLongPolling: true });
 const storage = getStorage(app);
 const genAI = new GoogleGenerativeAI(import.meta.env.VITE_GEMINI_API_KEY);
 
+const loadStorage = (key, fallback) => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw !== null ? JSON.parse(raw) : fallback;
+  } catch { return fallback; }
+};
+const saveStorage = (key, value) => {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+};
+
 const detectIOS = () => {
   if (typeof navigator === "undefined") return false;
   return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -290,22 +300,6 @@ const extractReadingPagesFromPdf = async (pdfUrl, onProgress) => {
   return pages;
 };
 
-const buildReadingModeHtml = (title, pages, initialTheme = "light", initialFontSize = 17, highlights = [], initialRate = 1.0) => {
-  const safeTitle = escapeHtml(title || "Reading Mode");
-  const bodyHtml = pages.map((p) => {
-    const parasHtml = p.paragraphs.map((para, idx) => {
-      const pHls = highlights.filter(h => h.pageNum === p.pageNum && h.paraIdx === idx);
-      const inner = splitTextByHighlights(para, pHls).map(s =>
-        s.highlight ? `<mark style="background:${s.highlight.color};color:#1f2328;padding:0 2px;border-radius:3px;">${escapeHtml(s.text)}</mark>` : escapeHtml(s.text)
-      ).join("");
-      return `<p>${inner}</p>`;
-    }).join("\n");
-    return `<section class="page-block"><div class="page-label">Page ${p.pageNum}</div>${parasHtml}</section>`;
-  }).join("\n");
-
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" /><title>📖 ${safeTitle}</title><style>:root{--bg:#fff;--text:#1f2328;--sub:#656d76;--bar:rgba(248,249,250,.94);--bd:#e1e4e8;--btn:#fff}body[data-theme="sepia"]{--bg:#f6efe2;--text:#3b2f23;--sub:#7a6855;--bar:rgba(239,229,211,.95);--bd:#dfd1b8;--btn:#fbf6ec}body[data-theme="dark"]{--bg:#16181c;--text:#e6e8eb;--sub:#9aa0a6;--bar:rgba(28,31,38,.95);--bd:#2f343d;--btn:#242830}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:Georgia,"Hiragino Mincho ProN","Yu Mincho",serif;transition:background .2s,color .2s;text-align:left}.toolbar{position:sticky;top:0;z-index:100;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px;padding-top:max(10px,env(safe-area-inset-top));background:var(--bar);backdrop-filter:blur(8px);border-bottom:1px solid var(--bd);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.toolbar-title{font-size:13px;font-weight:700;max-width:48vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}button{background:var(--btn);color:var(--text);border:1px solid var(--bd);border-radius:6px;padding:6px 10px;font-size:13px;cursor:pointer}main{max-width:740px;margin:0 auto;padding:28px 20px 80px;font-size:${initialFontSize}px;line-height:1.85}h1{font-size:1.55em;line-height:1.35;margin:0 0 28px;padding-bottom:16px;border-bottom:1px solid var(--bd)}.page-block{margin-bottom:32px}.page-label{font-family:sans-serif;font-size:12px;font-weight:700;color:var(--sub);text-transform:uppercase;letter-spacing:.08em;margin:24px 0 12px;padding-bottom:4px;border-bottom:1px dashed var(--bd)}p{margin:0 0 1.05em;word-break:break-word}</style></head><body data-theme="${initialTheme}"><header class="toolbar"><div class="toolbar-title">📖 ${safeTitle}</div><div class="controls"><button onclick="changeSize(-2)">A-</button><button onclick="changeSize(2)">A+</button><button onclick="setTheme('light')">☀️</button><button onclick="setTheme('sepia')">📜</button><button onclick="setTheme('dark')">🌙</button><button id="ttsBtn" onclick="toggleSpeech()" title="Read aloud (selection or full text)">🔊</button><button id="rateBtn" onclick="cycleRate()" title="Speech speed">${initialRate}x</button></div></header><main id="article"><h1>${safeTitle}</h1>${bodyHtml}</main><script>let s=${initialFontSize};const rates=[1,1.25,1.5,2];let r=${initialRate};let speaking=false;function changeSize(d){s=Math.min(28,Math.max(13,s+d));document.getElementById('article').style.fontSize=s+'px'}function setTheme(t){document.body.setAttribute('data-theme',t)}function cycleRate(){const i=rates.indexOf(r);r=rates[(i+1)%rates.length];document.getElementById('rateBtn').textContent=r+'x';if(speaking){speechSynthesis.cancel();speaking=false;document.getElementById('ttsBtn').textContent='🔊';}}function toggleSpeech(){if(!('speechSynthesis' in window)){alert('Text-to-speech is not supported.');return;}const btn=document.getElementById('ttsBtn');if(speaking){speechSynthesis.cancel();speaking=false;btn.textContent='🔊';return;}const sel=window.getSelection();const selText=sel&&!sel.isCollapsed?sel.toString().trim():'';const chunks=selText?[selText]:Array.from(document.querySelectorAll('#article p')).map(p=>p.innerText.trim()).filter(Boolean);if(!chunks.length)return;speechSynthesis.cancel();speaking=true;btn.textContent='⏹️';chunks.forEach((c,idx)=>{const u=new SpeechSynthesisUtterance(c);u.lang=/[\\u3040-\\u30ff\\u4e00-\\u9faf]/.test(c)?'ja-JP':'en-US';u.rate=r;if(idx===chunks.length-1)u.onend=()=>{speaking=false;btn.textContent='🔊';};u.onerror=()=>{speaking=false;btn.textContent='🔊';};speechSynthesis.speak(u);});}window.onbeforeunload=()=>speechSynthesis.cancel();</script></body></html>`;
-};
-
 const openPdfDB = () => new Promise((resolve, reject) => {
   const req = indexedDB.open("PaperManagerPDFs", 1);
   req.onupgradeneeded = () => req.result.createObjectStore("pdfs");
@@ -472,7 +466,6 @@ function App() {
   const [readingFontSize, setReadingFontSize] = useState(() => loadStorage("pm_readingFontSize", 16));
   const [highlights, setHighlights] = useState([]);
   const lastSelectionRef = useRef(null);
-  const [translationBox, setTranslationBox] = useState(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speechRate, setSpeechRate] = useState(() => loadStorage("pm_speechRate", 1.0));
 
@@ -512,7 +505,6 @@ function App() {
     if (!isReadingMode) {
       window.speechSynthesis?.cancel();
       setIsSpeaking(false);
-      setTranslationBox(null);
     }
   }, [isReadingMode]);
 
@@ -727,38 +719,6 @@ function App() {
   const handleRemoveHighlight = async (hlId) => {
     if (!selectedPaper || !window.confirm("Delete this highlight?")) return;
     await syncHighlights(selectedPaper.id, highlights.filter(h => h.id !== hlId));
-  };
-
-  const handleTranslateSelection = async () => {
-    const sel = window.getSelection();
-    const text = (sel && !sel.isCollapsed ? sel.toString().trim() : "") || lastSelectionRef.current?.text || "";
-    if (!text) { alert("Please select some text in Reading Mode first."); return; }
-    lastSelectionRef.current = null;
-    if (sel) sel.removeAllRanges();
-    setTranslationBox({ source: text, translated: "", loading: true });
-    try {
-      const prompt = `Translate the following excerpt from an academic paper into ${aiLanguage} naturally and accurately. Output only the translation.\n\n${text}`;
-      const translated = await generateWithFallback(prompt);
-      setTranslationBox({ source: text, translated: translated.trim(), loading: false });
-    } catch {
-      setTranslationBox({ source: text, translated: "Translation failed. Please try again later.", loading: false });
-    }
-  };
-
-  const handleAskAiAboutTranslation = async () => {
-    if (!selectedPaper || !translationBox || translationBox.loading) return;
-    const nextChat = [
-      ...chat,
-      { role: 'user', text: `[Translated Excerpt]\n> ${translationBox.source}` },
-      { role: 'ai', text: `**Translation (${aiLanguage})**\n${translationBox.translated}\n\nFeel free to ask any questions about the wording or meaning of this passage!` }
-    ];
-    await updateChatForPaper(selectedPaper.id, nextChat);
-    setTranslationBox(null);
-    if (isMobile) { setMobileTab("ai"); }
-    else {
-      if (leftWidth >= 100) setLeftWidth(50);
-      if (aiHeightPercent <= 0) setAiHeightPercent(50);
-    }
   };
 
   const handleToggleSpeech = () => {
@@ -1167,7 +1127,7 @@ function App() {
     try {
       await deleteDoc(doc(db, "papers", paper.id));
       await deletePdfLocally(paper.id);
-try { await deleteObject(ref(storage, `papers/${paper.id}.pdf`)); } catch {}
+      try { await deleteObject(ref(storage, `papers/${paper.id}.pdf`)); } catch {}
       if (selectedPaper?.id === paper.id) { setSelectedPaper(null); saveStorage(`pm_lastPaperId_${modeKey}`, null); }
       setChatHistoryMap(prev => { const n = { ...prev }; delete n[paper.id]; return n; });
       await fetchPapers();
@@ -1217,6 +1177,7 @@ try { await deleteObject(ref(storage, `papers/${paper.id}.pdf`)); } catch {}
       } catch {
         if (latestPaper.pdfUrl) setCurrentPdfUrl(latestPaper.pdfUrl);
       }
+    }
 
     if (latestPaper.chat && latestPaper.chat.length > 0 && !options.forceRefresh) {
       setChat(latestPaper.chat);
@@ -1312,7 +1273,7 @@ ${extractedText}`;
     await processPdfFile(file);
   };
 
- const handleViewerPdfLoad = async (e) => {
+  const handleViewerPdfLoad = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
     setCurrentPdfUrl(URL.createObjectURL(file));
@@ -1342,7 +1303,7 @@ ${extractedText}`;
       return;
     }
     setLoading(true); setLoadingMessage("Saving to database...");
-  try {
+    try {
       const docRef = await addDoc(collection(db, "papers"), { title: newTitle, abstract: newAbstract, memo: "", folder: folderName, highlights: [], createdAt: new Date() });
       let pdfUrl = "";
       if (pendingPdfFile) {
@@ -1598,7 +1559,7 @@ ${extractedText}`;
                 <button onClick={() => setReadingFontSize(s => Math.min(26, s + 2))} style={{ height: '26px', minWidth: '30px', padding: '0 6px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #ccc', borderRadius: '4px', backgroundColor: '#fff', color: '#333', fontWeight: 'bold', cursor: 'pointer' }} title="Increase font size">A+</button>
                 <button onClick={() => setReadingTheme(t => (t === 'light' ? 'sepia' : t === 'sepia' ? 'dark' : 'light'))} style={{ height: '26px', padding: '0 7px', fontSize: '12px', border: '1px solid #ccc', borderRadius: '4px', backgroundColor: '#fff', cursor: 'pointer' }} title="Switch theme">{readingTheme === 'light' ? '☀️' : readingTheme === 'sepia' ? '📜' : '🌙'}</button>
                 <span style={{ width: '1px', height: '18px', backgroundColor: '#ddd', margin: '0 2px' }} />
-                                <button onMouseDown={(e) => e.preventDefault()} onClick={handleToggleSpeech} style={{ height: '26px', padding: '0 7px', fontSize: '12px', border: isSpeaking ? '1px solid #d9534f' : '1px solid #ccc', borderRadius: '4px', backgroundColor: isSpeaking ? '#fdecea' : '#fff', color: '#333', cursor: 'pointer' }} title={isSpeaking ? "Stop reading aloud" : "Read aloud (selection or full text)"}>{isSpeaking ? "⏹️" : "🔊"}</button>
+                <button onMouseDown={(e) => e.preventDefault()} onClick={handleToggleSpeech} style={{ height: '26px', padding: '0 7px', fontSize: '12px', border: isSpeaking ? '1px solid #d9534f' : '1px solid #ccc', borderRadius: '4px', backgroundColor: isSpeaking ? '#fdecea' : '#fff', color: '#333', cursor: 'pointer' }} title={isSpeaking ? "Stop reading aloud" : "Read aloud (selection or full text)"}>{isSpeaking ? "⏹️" : "🔊"}</button>
                 <button onMouseDown={(e) => e.preventDefault()} onClick={handleCycleSpeechRate} style={{ height: '26px', padding: '0 6px', fontSize: '11.5px', fontWeight: 'bold', border: '1px solid #ccc', borderRadius: '4px', backgroundColor: '#fff', color: '#333', cursor: 'pointer' }} title="Speech speed">{speechRate}x</button>
               </>
             )}
@@ -1614,9 +1575,6 @@ ${extractedText}`;
               <div style={{ textAlign: 'center', marginTop: '40px', fontFamily: 'sans-serif', fontSize: '14px', color: themeStyles.sub }}>⏳ {readingProgress || "Converting to Reading Mode..."}</div>
             ) : (
               <div style={{ maxWidth: '720px', margin: '0 auto' }}>
-                <div style={{ fontFamily: 'sans-serif', fontSize: '10px', color: themeStyles.sub, marginBottom: '8px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-  💡 Select text: 🖍️ Highlight  / 🔊 Read (click highlight to remove)
-</div>
                 <h2 style={{ fontSize: '1.35em', lineHeight: '1.4', marginTop: 0, paddingBottom: '12px', color: themeStyles.text, borderBottom: `1px solid ${themeStyles.border}` }}>{selectedPaper?.title}</h2>
                 {readingPages?.map((p) => (
                   <div key={p.pageNum} style={{ marginBottom: '28px' }}>
@@ -1659,23 +1617,6 @@ ${extractedText}`;
                 <strong>[Sample Paper Abstract]</strong><br />{selectedPaper.abstract}
               </div>
             )}
-          </div>
-        </div>
-      )}
-
-      {isReadingMode && translationBox && (
-        <div style={{ flexShrink: 0, maxHeight: '35%', overflowY: 'auto', borderTop: '2px solid #007bff', backgroundColor: '#f8fbff', padding: '10px 14px', textAlign: 'left', boxSizing: 'border-box' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '8px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#007bff' }}>🌐 Translation ({aiLanguage})</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              {!translationBox.loading && (
-                <button onClick={handleAskAiAboutTranslation} style={{ padding: '2px 6px', fontSize: '14px', borderRadius: '4px', border: '1px solid #007bff', backgroundColor: '#fff', cursor: 'pointer', lineHeight: 1 }} title="Send this excerpt and translation to AI chat">🤖</button>
-              )}
-              <button onClick={() => setTranslationBox(null)} style={{ background: 'none', border: 'none', fontSize: '15px', cursor: 'pointer', color: '#666', padding: '0 4px' }} title="Close">✕</button>
-            </div>
-          </div>
-          <div style={{ fontSize: '13.5px', lineHeight: '1.6', color: '#1f2328', whiteSpace: 'pre-wrap' }}>
-            {translationBox.loading ? "⏳ Translating..." : translationBox.translated}
           </div>
         </div>
       )}
@@ -1848,7 +1789,7 @@ ${extractedText}`;
             </div>
             <div style={{ margin: '20px 0', padding: '20px', backgroundColor: '#f0f7ff', borderRadius: '8px', border: '1px dashed #007bff' }}>
               <h3 style={{ marginTop: 0, fontSize: '16px', color: '#007bff' }}>📄 Auto-extract & Link PDF</h3>
-              <p style={{ fontSize: '14px', color: '#555' }}>Select or drop a PDF file. It will be linked to this paper so it opens automatically next time.</p>
+              <p style={{ fontSize: '14px', color: '#555' }}>Select or drop a PDF file. It will be synced to cloud storage so it opens automatically on all your devices.</p>
               <label style={{ display: 'inline-block', padding: '7px 14px', backgroundColor: loading ? '#9ec5fe' : '#007bff', color: '#fff', borderRadius: '5px', cursor: loading ? 'not-allowed' : 'pointer', fontSize: '13px', fontWeight: 'bold' }}>
                 {pendingPdfFile ? "📄 Change PDF File" : "📂 Select PDF File"}
                 <input type="file" accept="application/pdf" onChange={handlePdfUpload} disabled={loading} style={{ display: 'none' }} />
