@@ -430,7 +430,7 @@ function PdfCanvasViewer({ pdfUrl }) {
 
 function App() {
   const isIOS = detectIOS();
-  const [isMobile, setIsMobile] = useState(() => window.innerWidth < 768);
+  const [isMobile, setIsMobile] = useState(() => window.innerWidth < 1024);
   const [mobileTab, setMobileTab] = useState(() => loadStorage("pm_mobileTab", "pdf"));
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
@@ -526,7 +526,7 @@ function App() {
   useEffect(() => () => window.speechSynthesis?.cancel(), []);
 
   useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth < 768);
+    const onResize = () => setIsMobile(window.innerWidth < 1024);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
