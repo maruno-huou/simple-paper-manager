@@ -517,8 +517,6 @@ function App() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-
-
   useEffect(() => { setReadingPages(null); setIsReadingMode(false); setReadingProgress(""); }, [currentPdfUrl]);
 
   useEffect(() => {
@@ -787,16 +785,16 @@ function App() {
       }
       if (!pagesToShow || pagesToShow.length === 0) { newWin.close(); alert("No PDF or text available to display."); return; }
       localStorage.setItem("pm_reading_tab_data", JSON.stringify({
-     paperId: selectedPaper?.id || null,
-     isPersonalMode,
-     title,
-     pages: pagesToShow,
-     theme: readingTheme,
-     fontSize: readingFontSize,
-     highlights,
-     memo: memoText,
-     rate: speechRate
-   }));
+        paperId: selectedPaper?.id || null,
+        isPersonalMode,
+        title,
+        pages: pagesToShow,
+        theme: readingTheme,
+        fontSize: readingFontSize,
+        highlights,
+        textBoxes: selectedPaper?.textBoxes || [],
+        rate: speechRate
+      }));
       newWin.location.href = `${window.location.origin}${window.location.pathname}?reading=1`;
     } catch (err) { newWin.close(); alert("Failed to open Reading Mode in a new tab: " + err.message); }
   };
@@ -1222,7 +1220,7 @@ function App() {
     const newChat = [...chat, { role: 'user', text: question }];
     await updateChatForPaper(selectedPaper.id, newChat);
     setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
-        setInputText(""); setLoading(true); setLoadingMessage("Gemini is generating an answer...");
+    setInputText(""); setLoading(true); setLoadingMessage("Gemini is generating an answer...");
     try {
       const plainMemo = memoText.replace(/<[^>]+>/g, " ").trim();
       const contextText = selectedPaper.abstract || plainMemo || "No abstract provided.";
@@ -1763,10 +1761,8 @@ ${extractedText}`;
       onDragOver={(e) => { if (!draggedItem && e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); if (!isFileDragging) setIsFileDragging(true); } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setIsFileDragging(false); }}
       onDrop={(e) => { if (!draggedItem && e.dataTransfer?.files?.length > 0) { e.preventDefault(); setIsFileDragging(false); handleDropPdfFile(e.dataTransfer.files[0]); } }}
-     style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', width: '100%', height: '100dvh', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif', color: '#333', backgroundColor: '#fff', textAlign: 'left', userSelect: isAnyDragging ? 'none' : 'auto', cursor: isDraggingSidebar || isDragging ? 'col-resize' : isDraggingVertical ? 'row-resize' : 'auto', overflow: 'hidden' }}
+      style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', width: '100%', height: '100dvh', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif', color: '#333', backgroundColor: '#fff', textAlign: 'left', userSelect: isAnyDragging ? 'none' : 'auto', cursor: isDraggingSidebar || isDragging ? 'col-resize' : isDraggingVertical ? 'row-resize' : 'auto', overflow: 'hidden' }}
     >
-      <style>{`html, body, #root { margin: 0 !important; padding: 0 !important; width: 100% !important; max-width: none !important; display: block !important; background: #fff !important; } .katex-display { margin: 2px 0 !important; text-align: left !important; } .katex { font-size: 1.05em; }`}</style>
-
       {isFileDragging && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 9999, backgroundColor: 'rgba(26, 115, 232, 0.14)', border: '4px dashed #1a73e8', display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
           <div style={{ backgroundColor: '#fff', padding: '18px 28px', borderRadius: '12px', boxShadow: '0 8px 24px rgba(0,0,0,0.18)', fontSize: '16px', fontWeight: 'bold', color: '#1a73e8' }}>📄 Drop PDF to register</div>
@@ -1882,37 +1878,43 @@ ${extractedText}`;
   );
 }
 
-
 function ReadingTabView() {
+  const TEXT_BOX_COLORS = [
+    { name: "Red", code: "#d93025" },
+    { name: "Blue", code: "#1a73e8" },
+    { name: "Green", code: "#1e8e3e" },
+    { name: "Black", code: "#1f2328" }
+  ];
+
   const [data] = useState(() => loadStorage("pm_reading_tab_data", null));
   const [fontSize, setFontSize] = useState(data?.fontSize || 17);
   const [theme, setTheme] = useState(data?.theme || "light");
   const [rate, setRate] = useState(data?.rate || 1.0);
   const [speaking, setSpeaking] = useState(false);
   const [highlights, setHighlights] = useState(data?.highlights || []);
-  const [showMemo, setShowMemo] = useState(false);
-  const [memoText, setMemoText] = useState(data?.memo || "");
-  const [memoStatus, setMemoStatus] = useState("");
-  const [isMemoPreview, setIsMemoPreview] = useState(false);
-  const [activeMemoColor, setActiveMemoColor] = useState("#1f2328");
-  const [isNarrow, setIsNarrow] = useState(() => window.innerWidth < 900);
+
+  const [textBoxes, setTextBoxes] = useState(data?.textBoxes || []);
+  const [isAddTextMode, setIsAddTextMode] = useState(false);
+  const [activeTextColor, setActiveTextColor] = useState("#d93025");
+  const [activeBoxId, setActiveBoxId] = useState(null);
+  const [saveStatus, setSaveStatus] = useState("");
 
   const lastSelectionRef = useRef(null);
-  const memoEditorRef = useRef(null);
-  const isEditingMemoRef = useRef(false);
-  const lastSavedMemoRef = useRef(data?.memo || "");
+  const canvasRef = useRef(null);
+  const textBoxesRef = useRef(textBoxes);
+  textBoxesRef.current = textBoxes;
+  const draggingRef = useRef(null);
+  const saveTimerRef = useRef(null);
+  const isDirtyRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.lang = "en";
     if (data?.title) document.title = `📖 ${data.title}`;
-    return () => window.speechSynthesis?.cancel();
+    return () => {
+      window.speechSynthesis?.cancel();
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
   }, [data]);
-
-  useEffect(() => {
-    const onResize = () => setIsNarrow(window.innerWidth < 900);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
 
   useEffect(() => {
     const handleSelectionChange = () => {
@@ -1936,64 +1938,77 @@ function ReadingTabView() {
       if (Array.isArray(remote.highlights)) {
         setHighlights(prev => (JSON.stringify(prev) === JSON.stringify(remote.highlights) ? prev : remote.highlights));
       }
-      if (!isEditingMemoRef.current && typeof remote.memo === "string") {
-        lastSavedMemoRef.current = remote.memo;
-        setMemoText(prev => (prev === remote.memo ? prev : remote.memo));
-        if (memoEditorRef.current && !isMemoPreview) {
-          const remoteHtml = memoToHtml(remote.memo);
-          if (memoEditorRef.current.innerHTML !== remoteHtml) memoEditorRef.current.innerHTML = remoteHtml;
-        }
+      if (!isDirtyRef.current && Array.isArray(remote.textBoxes)) {
+        setTextBoxes(prev => (JSON.stringify(prev) === JSON.stringify(remote.textBoxes) ? prev : remote.textBoxes));
       }
     }, (err) => console.error("ReadingTab sync error:", err));
     return () => unsub();
-  }, [data?.isPersonalMode, data?.paperId, isMemoPreview]);
-
-  useEffect(() => {
-    if (showMemo && !isMemoPreview && memoEditorRef.current) {
-      const targetHtml = memoToHtml(memoText);
-      if (memoEditorRef.current.innerHTML !== targetHtml) memoEditorRef.current.innerHTML = targetHtml;
-    }
-  }, [showMemo, isMemoPreview]);
+  }, [data?.isPersonalMode, data?.paperId]);
 
   const updateLocalTabData = (patch) => {
     const cur = loadStorage("pm_reading_tab_data", null);
     if (cur) saveStorage("pm_reading_tab_data", { ...cur, ...patch });
   };
 
-  const saveTabMemo = async (textToSave) => {
-    lastSavedMemoRef.current = textToSave;
-    updateLocalTabData({ memo: textToSave });
+  const persistTextBoxesNow = async (nextBoxes) => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    updateLocalTabData({ textBoxes: nextBoxes });
     if (!data?.isPersonalMode || !data?.paperId) {
-      isEditingMemoRef.current = false;
-      setMemoStatus("✓");
+      isDirtyRef.current = false;
+      setSaveStatus("✓");
       return;
     }
-    setMemoStatus("...");
+    setSaveStatus("…");
     try {
-      await updateDoc(doc(db, "papers", data.paperId), { memo: textToSave });
-      isEditingMemoRef.current = false;
-      setMemoStatus("✓");
-    } catch {
-      setMemoStatus("!");
+      await updateDoc(doc(db, "papers", data.paperId), { textBoxes: nextBoxes });
+      isDirtyRef.current = false;
+      setSaveStatus("✓");
+    } catch (e) {
+      console.error("Failed to save textBoxes:", e);
+      isDirtyRef.current = false;
+      setSaveStatus("!");
     }
   };
 
+  const schedulePersistTextBoxes = (nextBoxes) => {
+    isDirtyRef.current = true;
+    updateLocalTabData({ textBoxes: nextBoxes });
+    setSaveStatus("…");
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => persistTextBoxesNow(textBoxesRef.current), 700);
+  };
+
   useEffect(() => {
-    if (!data) return;
-    if (memoText === lastSavedMemoRef.current) { isEditingMemoRef.current = false; return; }
-    isEditingMemoRef.current = true;
-    setMemoStatus("…");
-    const timer = setTimeout(() => saveTabMemo(memoText), 1200);
-    return () => clearTimeout(timer);
-  }, [memoText]);
+    const onPointerMove = (e) => {
+      const d = draggingRef.current;
+      if (!d || !canvasRef.current) return;
+      const rect = canvasRef.current.getBoundingClientRect();
+      const dxPct = ((e.clientX - d.startX) / rect.width) * 100;
+      const dy = e.clientY - d.startY;
+      const nextXPct = Math.min(Math.max(d.origXPct + dxPct, 0.5), 92);
+      const nextY = Math.max(Math.round(d.origY + dy), 4);
+      setTextBoxes(prev => prev.map(b => (b.id === d.id ? { ...b, xPct: nextXPct, y: nextY } : b)));
+    };
+    const onPointerUp = () => {
+      if (!draggingRef.current) return;
+      draggingRef.current = null;
+      persistTextBoxesNow(textBoxesRef.current);
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [data?.isPersonalMode, data?.paperId]);
 
   if (!data) return <div style={{ padding: '40px', textAlign: 'center' }}>No reading data found.</div>;
 
   const t = {
-    light: { bg: '#fff', text: '#1f2328', sub: '#656d76', bar: 'rgba(248,249,250,.94)', bd: '#e1e4e8', btn: '#fff', panel: '#fafafa' },
-    sepia: { bg: '#f6efe2', text: '#3b2f23', sub: '#7a6855', bar: 'rgba(239,229,211,.95)', bd: '#dfd1b8', btn: '#fbf6ec', panel: '#f1e7d5' },
-    dark: { bg: '#16181c', text: '#e6e8eb', sub: '#9aa0a6', bar: 'rgba(28,31,38,.95)', bd: '#2f343d', btn: '#242830', panel: '#1e222a' }
-  }[theme] || { bg: '#fff', text: '#1f2328', sub: '#656d76', bar: 'rgba(248,249,250,.94)', bd: '#e1e4e8', btn: '#fff', panel: '#fafafa' };
+    light: { bg: '#fff', text: '#1f2328', sub: '#656d76', bar: 'rgba(248,249,250,.94)', bd: '#e1e4e8', btn: '#fff', boxBg: 'rgba(255,255,255,0.92)' },
+    sepia: { bg: '#f6efe2', text: '#3b2f23', sub: '#7a6855', bar: 'rgba(239,229,211,.95)', bd: '#dfd1b8', btn: '#fbf6ec', boxBg: 'rgba(246,239,226,0.94)' },
+    dark: { bg: '#16181c', text: '#e6e8eb', sub: '#9aa0a6', bar: 'rgba(28,31,38,.95)', bd: '#2f343d', btn: '#242830', boxBg: 'rgba(30,34,42,0.94)' }
+  }[theme] || { bg: '#fff', text: '#1f2328', sub: '#656d76', bar: 'rgba(248,249,250,.94)', bd: '#e1e4e8', btn: '#fff', boxBg: 'rgba(255,255,255,0.92)' };
 
   const syncTabHighlights = async (nextHighlights) => {
     setHighlights(nextHighlights);
@@ -2025,15 +2040,49 @@ function ReadingTabView() {
     await syncTabHighlights(highlights.filter(h => h.id !== hlId));
   };
 
-  const handleApplyMemoColor = (colorCode) => {
-    setActiveMemoColor(colorCode);
-    if (isMemoPreview) setIsMemoPreview(false);
-    const editor = memoEditorRef.current;
-    if (!editor) return;
-    editor.focus();
-    try { document.execCommand("styleWithCSS", false, true); document.execCommand("foreColor", false, colorCode); }
-    catch { document.execCommand("foreColor", false, colorCode); }
-    setMemoText(editor.innerHTML);
+  const handleCanvasClick = (e) => {
+    if (e.target.closest('[data-textbox="true"]')) return;
+    if (isAddTextMode && canvasRef.current) {
+      const rect = canvasRef.current.getBoundingClientRect();
+      const xPct = Math.min(Math.max(((e.clientX - rect.left) / rect.width) * 100, 1), 85);
+      const y = Math.max(Math.round(e.clientY - rect.top) - 12, 8);
+      const newBox = { id: `tb-${Date.now()}`, xPct, y, text: "", color: activeTextColor, fontSize: 14 };
+      const nextBoxes = [...textBoxes, newBox];
+      setTextBoxes(nextBoxes);
+      setActiveBoxId(newBox.id);
+      setIsAddTextMode(false);
+      schedulePersistTextBoxes(nextBoxes);
+      return;
+    }
+    if (activeBoxId) {
+      const cleaned = textBoxes.filter(b => b.text.trim() !== "");
+      setActiveBoxId(null);
+      if (cleaned.length !== textBoxes.length) {
+        setTextBoxes(cleaned);
+        persistTextBoxesNow(cleaned);
+      } else if (isDirtyRef.current) {
+        persistTextBoxesNow(textBoxes);
+      }
+    }
+  };
+
+  const handleChangeBoxText = (id, text) => {
+    const nextBoxes = textBoxes.map(b => (b.id === id ? { ...b, text } : b));
+    setTextBoxes(nextBoxes);
+    schedulePersistTextBoxes(nextBoxes);
+  };
+
+  const handleUpdateBoxStyle = (id, patch) => {
+    const nextBoxes = textBoxes.map(b => (b.id === id ? { ...b, ...patch } : b));
+    setTextBoxes(nextBoxes);
+    persistTextBoxesNow(nextBoxes);
+  };
+
+  const handleDeleteBox = (id) => {
+    const nextBoxes = textBoxes.filter(b => b.id !== id);
+    setTextBoxes(nextBoxes);
+    if (activeBoxId === id) setActiveBoxId(null);
+    persistTextBoxesNow(nextBoxes);
   };
 
   const toggleSpeech = () => {
@@ -2065,12 +2114,33 @@ function ReadingTabView() {
 
   return (
     <div style={{ width: '100%', minHeight: '100vh', background: t.bg, color: t.text, fontFamily: 'Georgia, "Hiragino Mincho ProN", "Yu Mincho", serif', textAlign: 'left', display: 'flex', flexDirection: 'column' }}>
-      <header style={{ position: 'sticky', top: 0, zIndex: 100, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '10px 16px', background: t.bar, backdropFilter: 'blur(8px)', borderBottom: `1px solid ${t.bd}`, fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' }}>
-        <div style={{ fontSize: '13px', fontWeight: 'bold', maxWidth: '34vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>📖 {data.title}</div>
+      <header style={{ position: 'sticky', top: 0, zIndex: 200, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '10px 16px', background: t.bar, backdropFilter: 'blur(8px)', borderBottom: `1px solid ${t.bd}`, fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' }}>
+        <div style={{ fontSize: '13px', fontWeight: 'bold', maxWidth: '30vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>📖 {data.title}</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '12px', marginRight: '2px' }}>🖍️</span>
+          <button
+            onClick={() => setIsAddTextMode(v => !v)}
+            title="クリックした場所にテキストボックスを追加"
+            style={{ ...btnStyle, background: isAddTextMode ? '#1a73e8' : t.btn, color: isAddTextMode ? '#fff' : t.text, borderColor: isAddTextMode ? '#1a73e8' : t.bd, fontWeight: 'bold' }}
+          >
+            T {isAddTextMode ? "配置先をクリック" : "テキスト"}
+          </button>
+          {TEXT_BOX_COLORS.map(c => (
+            <button
+              key={c.code}
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => {
+                setActiveTextColor(c.code);
+                if (activeBoxId) handleUpdateBoxStyle(activeBoxId, { color: c.code });
+              }}
+              title={`文字色 (${c.name})`}
+              style={{ width: '18px', height: '18px', borderRadius: '50%', border: activeTextColor === c.code ? '2px solid #1a73e8' : '1px solid #999', backgroundColor: c.code, cursor: 'pointer', padding: 0 }}
+            />
+          ))}
+          {saveStatus && <span style={{ fontSize: '11px', color: saveStatus === '✓' ? '#28a745' : '#888', minWidth: '14px' }}>{saveStatus}</span>}
+          <span style={{ width: '1px', height: '18px', backgroundColor: t.bd, margin: '0 2px' }} />
+          <span style={{ fontSize: '12px' }}>🖍️</span>
           {HIGHLIGHT_COLORS.map(c => (
-            <button key={c.code} onMouseDown={(e) => e.preventDefault()} onClick={() => handleAddHighlight(c.code)} title={`ハイライト (${c.name})`} style={{ width: '22px', height: '22px', borderRadius: '50%', border: '1px solid #999', backgroundColor: c.code, cursor: 'pointer', padding: 0 }} />
+            <button key={c.code} onMouseDown={(e) => e.preventDefault()} onClick={() => handleAddHighlight(c.code)} title={`ハイライト (${c.name})`} style={{ width: '20px', height: '20px', borderRadius: '50%', border: '1px solid #999', backgroundColor: c.code, cursor: 'pointer', padding: 0 }} />
           ))}
           <span style={{ width: '1px', height: '18px', backgroundColor: t.bd, margin: '0 2px' }} />
           <button style={btnStyle} onClick={() => setFontSize(s => Math.max(13, s - 2))}>A-</button>
@@ -2080,13 +2150,15 @@ function ReadingTabView() {
           <button style={btnStyle} onClick={() => setTheme('dark')}>🌙</button>
           <button style={btnStyle} onMouseDown={e => e.preventDefault()} onClick={toggleSpeech} title="Read aloud">{speaking ? "⏹️" : "🔊"}</button>
           <button style={btnStyle} onClick={cycleRate} title="Speech speed">{rate}x</button>
-          <span style={{ width: '1px', height: '18px', backgroundColor: t.bd, margin: '0 2px' }} />
-          <button onClick={() => setShowMemo(s => !s)} style={{ ...btnStyle, background: showMemo ? '#007bff' : t.btn, color: showMemo ? '#fff' : t.text, borderColor: showMemo ? '#007bff' : t.bd, fontWeight: 'bold' }}>📝 Memo</button>
         </div>
       </header>
 
-      <div style={{ display: 'flex', flexDirection: isNarrow ? 'column' : 'row', flex: 1, width: '100%' }}>
-        <main style={{ flex: 1, minWidth: 0, maxWidth: '780px', margin: '0 auto', padding: '28px 20px 80px', fontSize: `${fontSize}px`, lineHeight: 1.85, boxSizing: 'border-box' }}>
+      <div
+        ref={canvasRef}
+        onClick={handleCanvasClick}
+        style={{ position: 'relative', flex: 1, width: '100%', cursor: isAddTextMode ? 'crosshair' : 'auto', boxSizing: 'border-box' }}
+      >
+        <main style={{ maxWidth: '760px', margin: '0 auto', padding: '28px 24px 120px', fontSize: `${fontSize}px`, lineHeight: 1.85, boxSizing: 'border-box' }}>
           <h1 style={{ fontSize: '1.55em', lineHeight: 1.35, margin: '0 0 28px', paddingBottom: '16px', color: t.text, borderBottom: `1px solid ${t.bd}` }}>{data.title}</h1>
           {data.pages.map(p => (
             <section key={p.pageNum} style={{ marginBottom: '32px' }}>
@@ -2107,24 +2179,122 @@ function ReadingTabView() {
           ))}
         </main>
 
-        {showMemo && (
-          <aside style={{ width: isNarrow ? '100%' : '360px', height: isNarrow ? '42vh' : 'calc(100vh - 54px)', position: 'sticky', top: isNarrow ? 'auto' : '54px', bottom: isNarrow ? 0 : 'auto', borderLeft: isNarrow ? 'none' : `1px solid ${t.bd}`, borderTop: isNarrow ? `1px solid ${t.bd}` : 'none', backgroundColor: t.panel, display: 'flex', flexDirection: 'column', padding: '10px 12px', boxSizing: 'border-box', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', zIndex: 90 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '8px', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: '13px', fontWeight: 'bold', color: t.text }}>📝 Notes</span>
-              {MEMO_COLORS.map(c => (
-                <button key={c.key} onMouseDown={e => e.preventDefault()} onClick={() => handleApplyMemoColor(c.code)} title={c.label} style={{ width: '15px', height: '15px', borderRadius: '50%', backgroundColor: c.code, border: activeMemoColor === c.code ? '2px solid #007bff' : '1px solid #bbb', cursor: 'pointer', padding: 0 }} />
-              ))}
-              <button onClick={() => setIsMemoPreview(p => !p)} style={{ padding: '2px 7px', fontSize: '11px', borderRadius: '4px', border: '1px solid #ccc', backgroundColor: '#fff', color: '#333', cursor: 'pointer' }}>{isMemoPreview ? "✏️ Edit" : "👁️ Preview"}</button>
-              <button onClick={() => saveTabMemo(memoText)} style={{ padding: '2px 8px', fontSize: '11px', borderRadius: '4px', border: 'none', backgroundColor: '#28a745', color: '#fff', fontWeight: 'bold', cursor: 'pointer' }}>Save</button>
-              {memoStatus && <span style={{ fontSize: '11px', color: memoStatus === '✓' ? '#28a745' : '#888' }}>{memoStatus}</span>}
+        {textBoxes.map(box => {
+          const isActive = activeBoxId === box.id;
+          const displayColor = theme === 'dark' && box.color === '#1f2328' ? '#e6e8eb' : (box.color || '#d93025');
+          const boxFontSize = box.fontSize || 14;
+          return (
+            <div
+              key={box.id}
+              data-textbox="true"
+              onClick={(e) => { e.stopPropagation(); setActiveBoxId(box.id); }}
+              style={{
+                position: 'absolute',
+                left: `${box.xPct}%`,
+                top: `${box.y}px`,
+                zIndex: isActive ? 150 : 60,
+                fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+              }}
+            >
+              {isActive && (
+                <div
+                  onMouseDown={e => e.stopPropagation()}
+                  style={{
+                    position: 'absolute',
+                    bottom: '100%',
+                    left: 0,
+                    marginBottom: '4px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '3px 6px',
+                    borderRadius: '6px',
+                    backgroundColor: '#fff',
+                    border: '1px solid #ccc',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.16)',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  <span
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      isDirtyRef.current = true;
+                      draggingRef.current = { id: box.id, startX: e.clientX, startY: e.clientY, origXPct: box.xPct, origY: box.y };
+                    }}
+                    title="ドラッグして移動"
+                    style={{ cursor: 'grab', padding: '0 4px', fontSize: '13px', color: '#555', userSelect: 'none', touchAction: 'none' }}
+                  >
+                    ⠿
+                  </span>
+                  {TEXT_BOX_COLORS.map(c => (
+                    <button
+                      key={c.code}
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => handleUpdateBoxStyle(box.id, { color: c.code })}
+                      style={{ width: '13px', height: '13px', borderRadius: '50%', border: box.color === c.code ? '2px solid #1a73e8' : '1px solid #999', backgroundColor: c.code, cursor: 'pointer', padding: 0 }}
+                    />
+                  ))}
+                  <button onMouseDown={e => e.preventDefault()} onClick={() => handleUpdateBoxStyle(box.id, { fontSize: Math.max(10, boxFontSize - 2) })} style={{ border: '1px solid #ddd', background: '#fff', color: '#333', borderRadius: '3px', fontSize: '10px', padding: '1px 4px', cursor: 'pointer' }}>A-</button>
+                  <button onMouseDown={e => e.preventDefault()} onClick={() => handleUpdateBoxStyle(box.id, { fontSize: Math.min(28, boxFontSize + 2) })} style={{ border: '1px solid #ddd', background: '#fff', color: '#333', borderRadius: '3px', fontSize: '10px', padding: '1px 4px', cursor: 'pointer' }}>A+</button>
+                  <button onMouseDown={e => e.preventDefault()} onClick={() => handleDeleteBox(box.id)} title="削除" style={{ border: 'none', background: 'none', color: '#d93025', fontWeight: 'bold', fontSize: '12px', padding: '0 4px', cursor: 'pointer' }}>✕</button>
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: 'inline-grid',
+                  minWidth: '72px',
+                  maxWidth: '340px',
+                  border: isActive ? '1.5px dashed #1a73e8' : '1px solid transparent',
+                  borderRadius: '4px',
+                  backgroundColor: isActive ? t.boxBg : 'transparent',
+                  boxShadow: isActive ? '0 2px 8px rgba(0,0,0,0.08)' : 'none'
+                }}
+              >
+                <div
+                  style={{
+                    gridArea: '1 / 1',
+                    visibility: 'hidden',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    padding: '4px 6px',
+                    fontSize: `${boxFontSize}px`,
+                    lineHeight: 1.4,
+                    fontWeight: '500'
+                  }}
+                >
+                  {(box.text || 'テキストを入力...') + ' '}
+                </div>
+                <textarea
+                  autoFocus={isActive && box.text === ""}
+                  value={box.text}
+                  onFocus={() => setActiveBoxId(box.id)}
+                  onChange={(e) => handleChangeBoxText(box.id, e.target.value)}
+                  placeholder="テキストを入力..."
+                  style={{
+                    gridArea: '1 / 1',
+                    width: '100%',
+                    height: '100%',
+                    resize: 'none',
+                    overflow: 'hidden',
+                    border: 'none',
+                    outline: 'none',
+                    background: 'transparent',
+                    padding: '4px 6px',
+                    margin: 0,
+                    fontSize: `${boxFontSize}px`,
+                    lineHeight: 1.4,
+                    fontWeight: '500',
+                    fontFamily: 'inherit',
+                    color: displayColor,
+                    boxSizing: 'border-box'
+                  }}
+                />
+              </div>
             </div>
-            {isMemoPreview ? (
-              <div onClick={() => setIsMemoPreview(false)} style={{ flex: 1, overflowY: 'auto', padding: '8px 10px', fontSize: '13.5px', lineHeight: 1.45, border: '1px solid #007bff', borderRadius: '6px', backgroundColor: '#fff', color: '#1f2328', wordBreak: 'break-word', cursor: 'text' }} dangerouslySetInnerHTML={{ __html: memoText ? renderMarkdownAndMathHtml(memoText, { preserveColors: true }) : '<span style="color:#999;">(メモはまだありません)</span>' }} />
-            ) : (
-              <div ref={memoEditorRef} contentEditable suppressContentEditableWarning onInput={e => setMemoText(e.currentTarget.innerHTML)} onPaste={e => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); }} style={{ flex: 1, overflowY: 'auto', padding: '8px 10px', fontSize: '14px', lineHeight: 1.45, border: '1px solid #ccc', borderRadius: '6px', backgroundColor: '#fff', color: '#1f2328', wordBreak: 'break-word', outline: 'none' }} />
-            )}
-          </aside>
-        )}
+          );
+        })}
       </div>
     </div>
   );
