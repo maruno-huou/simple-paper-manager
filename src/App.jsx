@@ -787,13 +787,16 @@ function App() {
       }
       if (!pagesToShow || pagesToShow.length === 0) { newWin.close(); alert("No PDF or text available to display."); return; }
       localStorage.setItem("pm_reading_tab_data", JSON.stringify({
-        title,
-        pages: pagesToShow,
-        theme: readingTheme,
-        fontSize: readingFontSize,
-        highlights,
-        rate: speechRate
-      }));
+     paperId: selectedPaper?.id || null,
+     isPersonalMode,
+     title,
+     pages: pagesToShow,
+     theme: readingTheme,
+     fontSize: readingFontSize,
+     highlights,
+     memo: memoText,
+     rate: speechRate
+   }));
       newWin.location.href = `${window.location.origin}${window.location.pathname}?reading=1`;
     } catch (err) { newWin.close(); alert("Failed to open Reading Mode in a new tab: " + err.message); }
   };
@@ -1879,26 +1882,159 @@ ${extractedText}`;
   );
 }
 
+
 function ReadingTabView() {
-  const data = loadStorage("pm_reading_tab_data", null);
+  const [data] = useState(() => loadStorage("pm_reading_tab_data", null));
   const [fontSize, setFontSize] = useState(data?.fontSize || 17);
   const [theme, setTheme] = useState(data?.theme || "light");
   const [rate, setRate] = useState(data?.rate || 1.0);
   const [speaking, setSpeaking] = useState(false);
+  const [highlights, setHighlights] = useState(data?.highlights || []);
+  const [showMemo, setShowMemo] = useState(false);
+  const [memoText, setMemoText] = useState(data?.memo || "");
+  const [memoStatus, setMemoStatus] = useState("");
+  const [isMemoPreview, setIsMemoPreview] = useState(false);
+  const [activeMemoColor, setActiveMemoColor] = useState("#1f2328");
+  const [isNarrow, setIsNarrow] = useState(() => window.innerWidth < 900);
+
+  const lastSelectionRef = useRef(null);
+  const memoEditorRef = useRef(null);
+  const isEditingMemoRef = useRef(false);
+  const lastSavedMemoRef = useRef(data?.memo || "");
 
   useEffect(() => {
     document.documentElement.lang = "en";
     if (data?.title) document.title = `📖 ${data.title}`;
     return () => window.speechSynthesis?.cancel();
+  }, [data]);
+
+  useEffect(() => {
+    const onResize = () => setIsNarrow(window.innerWidth < 900);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  useEffect(() => {
+    const handleSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) return;
+      const text = sel.toString().trim();
+      if (!text) return;
+      const node = sel.anchorNode;
+      const pEl = (node?.nodeType === 3 ? node.parentElement : node)?.closest?.('p[data-page]');
+      if (pEl) lastSelectionRef.current = { pageNum: Number(pEl.dataset.page), paraIdx: Number(pEl.dataset.para), text };
+    };
+    document.addEventListener("selectionchange", handleSelectionChange);
+    return () => document.removeEventListener("selectionchange", handleSelectionChange);
+  }, []);
+
+  useEffect(() => {
+    if (!data?.isPersonalMode || !data?.paperId) return;
+    const unsub = onSnapshot(doc(db, "papers", data.paperId), (snap) => {
+      if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+      const remote = snap.data();
+      if (Array.isArray(remote.highlights)) {
+        setHighlights(prev => (JSON.stringify(prev) === JSON.stringify(remote.highlights) ? prev : remote.highlights));
+      }
+      if (!isEditingMemoRef.current && typeof remote.memo === "string") {
+        lastSavedMemoRef.current = remote.memo;
+        setMemoText(prev => (prev === remote.memo ? prev : remote.memo));
+        if (memoEditorRef.current && !isMemoPreview) {
+          const remoteHtml = memoToHtml(remote.memo);
+          if (memoEditorRef.current.innerHTML !== remoteHtml) memoEditorRef.current.innerHTML = remoteHtml;
+        }
+      }
+    }, (err) => console.error("ReadingTab sync error:", err));
+    return () => unsub();
+  }, [data?.isPersonalMode, data?.paperId, isMemoPreview]);
+
+  useEffect(() => {
+    if (showMemo && !isMemoPreview && memoEditorRef.current) {
+      const targetHtml = memoToHtml(memoText);
+      if (memoEditorRef.current.innerHTML !== targetHtml) memoEditorRef.current.innerHTML = targetHtml;
+    }
+  }, [showMemo, isMemoPreview]);
+
+  const updateLocalTabData = (patch) => {
+    const cur = loadStorage("pm_reading_tab_data", null);
+    if (cur) saveStorage("pm_reading_tab_data", { ...cur, ...patch });
+  };
+
+  const saveTabMemo = async (textToSave) => {
+    lastSavedMemoRef.current = textToSave;
+    updateLocalTabData({ memo: textToSave });
+    if (!data?.isPersonalMode || !data?.paperId) {
+      isEditingMemoRef.current = false;
+      setMemoStatus("✓");
+      return;
+    }
+    setMemoStatus("...");
+    try {
+      await updateDoc(doc(db, "papers", data.paperId), { memo: textToSave });
+      isEditingMemoRef.current = false;
+      setMemoStatus("✓");
+    } catch {
+      setMemoStatus("!");
+    }
+  };
+
+  useEffect(() => {
+    if (!data) return;
+    if (memoText === lastSavedMemoRef.current) { isEditingMemoRef.current = false; return; }
+    isEditingMemoRef.current = true;
+    setMemoStatus("…");
+    const timer = setTimeout(() => saveTabMemo(memoText), 1200);
+    return () => clearTimeout(timer);
+  }, [memoText]);
 
   if (!data) return <div style={{ padding: '40px', textAlign: 'center' }}>No reading data found.</div>;
 
   const t = {
-    light: { bg: '#fff', text: '#1f2328', sub: '#656d76', bar: 'rgba(248,249,250,.94)', bd: '#e1e4e8', btn: '#fff' },
-    sepia: { bg: '#f6efe2', text: '#3b2f23', sub: '#7a6855', bar: 'rgba(239,229,211,.95)', bd: '#dfd1b8', btn: '#fbf6ec' },
-    dark: { bg: '#16181c', text: '#e6e8eb', sub: '#9aa0a6', bar: 'rgba(28,31,38,.95)', bd: '#2f343d', btn: '#242830' }
-  }[theme] || { bg: '#fff', text: '#1f2328', sub: '#656d76', bar: 'rgba(248,249,250,.94)', bd: '#e1e4e8', btn: '#fff' };
+    light: { bg: '#fff', text: '#1f2328', sub: '#656d76', bar: 'rgba(248,249,250,.94)', bd: '#e1e4e8', btn: '#fff', panel: '#fafafa' },
+    sepia: { bg: '#f6efe2', text: '#3b2f23', sub: '#7a6855', bar: 'rgba(239,229,211,.95)', bd: '#dfd1b8', btn: '#fbf6ec', panel: '#f1e7d5' },
+    dark: { bg: '#16181c', text: '#e6e8eb', sub: '#9aa0a6', bar: 'rgba(28,31,38,.95)', bd: '#2f343d', btn: '#242830', panel: '#1e222a' }
+  }[theme] || { bg: '#fff', text: '#1f2328', sub: '#656d76', bar: 'rgba(248,249,250,.94)', bd: '#e1e4e8', btn: '#fff', panel: '#fafafa' };
+
+  const syncTabHighlights = async (nextHighlights) => {
+    setHighlights(nextHighlights);
+    updateLocalTabData({ highlights: nextHighlights });
+    if (data.isPersonalMode && data.paperId) {
+      try { await updateDoc(doc(db, "papers", data.paperId), { highlights: nextHighlights }); }
+      catch (e) { console.error("Failed to sync highlights:", e); }
+    }
+  };
+
+  const handleAddHighlight = async (colorCode) => {
+    let target = null;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim()) {
+      const node = sel.anchorNode;
+      const pEl = (node?.nodeType === 3 ? node.parentElement : node)?.closest?.('p[data-page]');
+      if (pEl) target = { pageNum: Number(pEl.dataset.page), paraIdx: Number(pEl.dataset.para), text: sel.toString().trim() };
+    }
+    if (!target) target = lastSelectionRef.current;
+    if (!target || !target.text) { alert("ハイライトしたい文字を先に選択してください。"); return; }
+    const nextHighlights = [...highlights, { id: `hl-${Date.now()}`, ...target, color: colorCode }];
+    lastSelectionRef.current = null;
+    if (sel) sel.removeAllRanges();
+    await syncTabHighlights(nextHighlights);
+  };
+
+  const handleRemoveHighlight = async (hlId) => {
+    if (!window.confirm("このハイライトを削除しますか？")) return;
+    await syncTabHighlights(highlights.filter(h => h.id !== hlId));
+  };
+
+  const handleApplyMemoColor = (colorCode) => {
+    setActiveMemoColor(colorCode);
+    if (isMemoPreview) setIsMemoPreview(false);
+    const editor = memoEditorRef.current;
+    if (!editor) return;
+    editor.focus();
+    try { document.execCommand("styleWithCSS", false, true); document.execCommand("foreColor", false, colorCode); }
+    catch { document.execCommand("foreColor", false, colorCode); }
+    setMemoText(editor.innerHTML);
+  };
 
   const toggleSpeech = () => {
     if (!("speechSynthesis" in window)) return;
@@ -1928,10 +2064,15 @@ function ReadingTabView() {
   const btnStyle = { background: t.btn, color: t.text, border: `1px solid ${t.bd}`, borderRadius: '6px', padding: '5px 9px', fontSize: '13px', cursor: 'pointer' };
 
   return (
-    <div style={{ minHeight: '100vh', background: t.bg, color: t.text, fontFamily: 'Georgia, "Hiragino Mincho ProN", "Yu Mincho", serif', textAlign: 'left' }}>
+    <div style={{ width: '100%', minHeight: '100vh', background: t.bg, color: t.text, fontFamily: 'Georgia, "Hiragino Mincho ProN", "Yu Mincho", serif', textAlign: 'left', display: 'flex', flexDirection: 'column' }}>
       <header style={{ position: 'sticky', top: 0, zIndex: 100, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '10px 16px', background: t.bar, backdropFilter: 'blur(8px)', borderBottom: `1px solid ${t.bd}`, fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' }}>
-        <div style={{ fontSize: '13px', fontWeight: 'bold', maxWidth: '48vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>📖 {data.title}</div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+        <div style={{ fontSize: '13px', fontWeight: 'bold', maxWidth: '34vw', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>📖 {data.title}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: '12px', marginRight: '2px' }}>🖍️</span>
+          {HIGHLIGHT_COLORS.map(c => (
+            <button key={c.code} onMouseDown={(e) => e.preventDefault()} onClick={() => handleAddHighlight(c.code)} title={`ハイライト (${c.name})`} style={{ width: '22px', height: '22px', borderRadius: '50%', border: '1px solid #999', backgroundColor: c.code, cursor: 'pointer', padding: 0 }} />
+          ))}
+          <span style={{ width: '1px', height: '18px', backgroundColor: t.bd, margin: '0 2px' }} />
           <button style={btnStyle} onClick={() => setFontSize(s => Math.max(13, s - 2))}>A-</button>
           <button style={btnStyle} onClick={() => setFontSize(s => Math.min(28, s + 2))}>A+</button>
           <button style={btnStyle} onClick={() => setTheme('light')}>☀️</button>
@@ -1939,35 +2080,64 @@ function ReadingTabView() {
           <button style={btnStyle} onClick={() => setTheme('dark')}>🌙</button>
           <button style={btnStyle} onMouseDown={e => e.preventDefault()} onClick={toggleSpeech} title="Read aloud">{speaking ? "⏹️" : "🔊"}</button>
           <button style={btnStyle} onClick={cycleRate} title="Speech speed">{rate}x</button>
+          <span style={{ width: '1px', height: '18px', backgroundColor: t.bd, margin: '0 2px' }} />
+          <button onClick={() => setShowMemo(s => !s)} style={{ ...btnStyle, background: showMemo ? '#007bff' : t.btn, color: showMemo ? '#fff' : t.text, borderColor: showMemo ? '#007bff' : t.bd, fontWeight: 'bold' }}>📝 Memo</button>
         </div>
       </header>
-      <main style={{ maxWidth: '740px', margin: '0 auto', padding: '28px 20px 80px', fontSize: `${fontSize}px`, lineHeight: 1.85 }}>
-        <h1 style={{ fontSize: '1.55em', lineHeight: 1.35, margin: '0 0 28px', paddingBottom: '16px', borderBottom: `1px solid ${t.bd}` }}>{data.title}</h1>
-        {data.pages.map(p => (
-          <section key={p.pageNum} style={{ marginBottom: '32px' }}>
-            <div style={{ fontFamily: 'sans-serif', fontSize: '12px', fontWeight: 'bold', color: t.sub, letterSpacing: '0.08em', margin: '24px 0 12px', paddingBottom: '4px', borderBottom: `1px dashed ${t.bd}` }}>PAGE {p.pageNum}</div>
-            {p.paragraphs.map((para, idx) => {
-              const pHls = (data.highlights || []).filter(h => h.pageNum === p.pageNum && h.paraIdx === idx);
-              return (
-                <p key={idx} style={{ margin: '0 0 1.05em', wordBreak: 'break-word' }}>
-                  {splitTextByHighlights(para, pHls).map((seg, sIdx) =>
-                    seg.highlight
-                      ? <mark key={sIdx} style={{ background: seg.highlight.color, color: '#1f2328', padding: '0 2px', borderRadius: '3px' }}>{seg.text}</mark>
-                      : <span key={sIdx}>{seg.text}</span>
-                  )}
-                </p>
-              );
-            })}
-          </section>
-        ))}
-      </main>
+
+      <div style={{ display: 'flex', flexDirection: isNarrow ? 'column' : 'row', flex: 1, width: '100%' }}>
+        <main style={{ flex: 1, minWidth: 0, maxWidth: '780px', margin: '0 auto', padding: '28px 20px 80px', fontSize: `${fontSize}px`, lineHeight: 1.85, boxSizing: 'border-box' }}>
+          <h1 style={{ fontSize: '1.55em', lineHeight: 1.35, margin: '0 0 28px', paddingBottom: '16px', color: t.text, borderBottom: `1px solid ${t.bd}` }}>{data.title}</h1>
+          {data.pages.map(p => (
+            <section key={p.pageNum} style={{ marginBottom: '32px' }}>
+              <div style={{ fontFamily: 'sans-serif', fontSize: '12px', fontWeight: 'bold', color: t.sub, letterSpacing: '0.08em', margin: '24px 0 12px', paddingBottom: '4px', borderBottom: `1px dashed ${t.bd}` }}>PAGE {p.pageNum}</div>
+              {p.paragraphs.map((para, idx) => {
+                const pHls = highlights.filter(h => h.pageNum === p.pageNum && h.paraIdx === idx);
+                return (
+                  <p key={idx} data-page={p.pageNum} data-para={idx} style={{ margin: '0 0 1.05em', wordBreak: 'break-word' }}>
+                    {splitTextByHighlights(para, pHls).map((seg, sIdx) =>
+                      seg.highlight
+                        ? <mark key={sIdx} onClick={() => handleRemoveHighlight(seg.highlight.id)} title="クリックしてハイライト削除" style={{ background: seg.highlight.color, color: '#1f2328', padding: '0 2px', borderRadius: '3px', cursor: 'pointer' }}>{seg.text}</mark>
+                        : <span key={sIdx}>{seg.text}</span>
+                    )}
+                  </p>
+                );
+              })}
+            </section>
+          ))}
+        </main>
+
+        {showMemo && (
+          <aside style={{ width: isNarrow ? '100%' : '360px', height: isNarrow ? '42vh' : 'calc(100vh - 54px)', position: 'sticky', top: isNarrow ? 'auto' : '54px', bottom: isNarrow ? 0 : 'auto', borderLeft: isNarrow ? 'none' : `1px solid ${t.bd}`, borderTop: isNarrow ? `1px solid ${t.bd}` : 'none', backgroundColor: t.panel, display: 'flex', flexDirection: 'column', padding: '10px 12px', boxSizing: 'border-box', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', zIndex: 90 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '8px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '13px', fontWeight: 'bold', color: t.text }}>📝 Notes</span>
+              {MEMO_COLORS.map(c => (
+                <button key={c.key} onMouseDown={e => e.preventDefault()} onClick={() => handleApplyMemoColor(c.code)} title={c.label} style={{ width: '15px', height: '15px', borderRadius: '50%', backgroundColor: c.code, border: activeMemoColor === c.code ? '2px solid #007bff' : '1px solid #bbb', cursor: 'pointer', padding: 0 }} />
+              ))}
+              <button onClick={() => setIsMemoPreview(p => !p)} style={{ padding: '2px 7px', fontSize: '11px', borderRadius: '4px', border: '1px solid #ccc', backgroundColor: '#fff', color: '#333', cursor: 'pointer' }}>{isMemoPreview ? "✏️ Edit" : "👁️ Preview"}</button>
+              <button onClick={() => saveTabMemo(memoText)} style={{ padding: '2px 8px', fontSize: '11px', borderRadius: '4px', border: 'none', backgroundColor: '#28a745', color: '#fff', fontWeight: 'bold', cursor: 'pointer' }}>Save</button>
+              {memoStatus && <span style={{ fontSize: '11px', color: memoStatus === '✓' ? '#28a745' : '#888' }}>{memoStatus}</span>}
+            </div>
+            {isMemoPreview ? (
+              <div onClick={() => setIsMemoPreview(false)} style={{ flex: 1, overflowY: 'auto', padding: '8px 10px', fontSize: '13.5px', lineHeight: 1.45, border: '1px solid #007bff', borderRadius: '6px', backgroundColor: '#fff', color: '#1f2328', wordBreak: 'break-word', cursor: 'text' }} dangerouslySetInnerHTML={{ __html: memoText ? renderMarkdownAndMathHtml(memoText, { preserveColors: true }) : '<span style="color:#999;">(メモはまだありません)</span>' }} />
+            ) : (
+              <div ref={memoEditorRef} contentEditable suppressContentEditableWarning onInput={e => setMemoText(e.currentTarget.innerHTML)} onPaste={e => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); }} style={{ flex: 1, overflowY: 'auto', padding: '8px 10px', fontSize: '14px', lineHeight: 1.45, border: '1px solid #ccc', borderRadius: '6px', backgroundColor: '#fff', color: '#1f2328', wordBreak: 'break-word', outline: 'none' }} />
+            )}
+          </aside>
+        )}
+      </div>
     </div>
   );
 }
 
 function Root() {
   const isReadingTab = new URLSearchParams(window.location.search).get("reading") === "1";
-  return isReadingTab ? <ReadingTabView /> : <App />;
+  return (
+    <>
+      <style>{`html, body, #root { margin: 0 !important; padding: 0 !important; width: 100% !important; max-width: none !important; min-height: 100vh !important; display: block !important; border: none !important; background: #fff !important; } h1, h2, h3 { color: inherit; } .katex-display { margin: 2px 0 !important; text-align: left !important; } .katex { font-size: 1.05em; }`}</style>
+      {isReadingTab ? <ReadingTabView /> : <App />}
+    </>
+  );
 }
 
 export default Root;
