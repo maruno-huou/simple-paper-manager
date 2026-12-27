@@ -1760,9 +1760,9 @@ ${extractedText}`;
       onDragOver={(e) => { if (!draggedItem && e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); if (!isFileDragging) setIsFileDragging(true); } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setIsFileDragging(false); }}
       onDrop={(e) => { if (!draggedItem && e.dataTransfer?.files?.length > 0) { e.preventDefault(); setIsFileDragging(false); handleDropPdfFile(e.dataTransfer.files[0]); } }}
-      style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', height: '100dvh', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif', color: '#333', backgroundColor: '#fff', textAlign: 'left', userSelect: isAnyDragging ? 'none' : 'auto', cursor: isDraggingSidebar || isDragging ? 'col-resize' : isDraggingVertical ? 'row-resize' : 'auto', overflow: 'hidden' }}
+     style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', width: '100%', height: '100dvh', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif', color: '#333', backgroundColor: '#fff', textAlign: 'left', userSelect: isAnyDragging ? 'none' : 'auto', cursor: isDraggingSidebar || isDragging ? 'col-resize' : isDraggingVertical ? 'row-resize' : 'auto', overflow: 'hidden' }}
     >
-      <style>{`.katex-display { margin: 2px 0 !important; text-align: left !important; } .katex { font-size: 1.05em; }`}</style>
+      <style>{`html, body, #root { margin: 0 !important; padding: 0 !important; width: 100% !important; max-width: none !important; display: block !important; background: #fff !important; } .katex-display { margin: 2px 0 !important; text-align: left !important; } .katex { font-size: 1.05em; }`}</style>
 
       {isFileDragging && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 9999, backgroundColor: 'rgba(26, 115, 232, 0.14)', border: '4px dashed #1a73e8', display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
