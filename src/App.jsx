@@ -61,7 +61,12 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = initializeFirestore(app, { experimentalForceLongPolling: true });
 const storage = getStorage(app);
-const genAI = new GoogleGenerativeAI(import.meta.env.VITE_GEMINI_API_KEY);
+
+const GEMINI_KEY_STORAGE = "pm_gemini_api_key";
+const getGeminiApiKey = () => {
+  try { return (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim(); }
+  catch { return ""; }
+};
 
 const loadStorage = (key, fallback) => {
   try {
@@ -330,6 +335,9 @@ const deletePdfLocally = async (paperId) => {
 };
 
 const generateWithFallback = async (prompt, mode = "flash") => {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) throw new Error("API_KEY_MISSING");
+  const genAI = new GoogleGenerativeAI(apiKey);
   const modelsToTry = mode === "pro"
     ? ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
     : ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
@@ -422,6 +430,7 @@ function App() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   const [isPersonalMode, setIsPersonalMode] = useState(() => localStorage.getItem("paperManagerUnlocked") === "true");
+  const [hasGeminiKey, setHasGeminiKey] = useState(() => Boolean(getGeminiApiKey()));
   const [papers, setPapers] = useState([]);
   const [selectedPaper, setSelectedPaper] = useState(null);
   const [chatHistoryMap, setChatHistoryMap] = useState(() => loadStorage("pm_chats", {}));
@@ -446,6 +455,24 @@ function App() {
     h.stack.push(html);
     if (h.stack.length > 50) h.stack.shift();
     h.index = h.stack.length - 1;
+  };
+
+  const handleConfigureGeminiKey = () => {
+    const cur = getGeminiApiKey();
+    const input = window.prompt(
+      "Gemini APIキーを入力してください（この端末のブラウザ内だけに保存されます／空欄で削除）:",
+      cur
+    );
+    if (input === null) return;
+    if (input.trim()) {
+      localStorage.setItem(GEMINI_KEY_STORAGE, input.trim());
+      setHasGeminiKey(true);
+      alert("APIキーを保存しました。AI画面の「↻ Reset」を押すか質問を送って確認してください。");
+    } else {
+      localStorage.removeItem(GEMINI_KEY_STORAGE);
+      setHasGeminiKey(false);
+      alert("APIキーを削除しました。");
+    }
   };
 
   const [isAdding, setIsAdding] = useState(false);
@@ -1147,7 +1174,12 @@ function App() {
       const prompt = `Please summarize the following paper in about 3 sentences. Write the summary entirely in ${aiLanguage}. Use clean Markdown formatting (bold, bullets if helpful) and LaTeX wrapped in $$...$$ or $...$ for equations.\nTitle: ${paper.title}\nContent: ${paper.abstract}`;
       const responseText = await generateWithFallback(prompt);
       await updateChatForPaper(paper.id, [{ role: 'ai', text: responseText }]);
-    } catch { await updateChatForPaper(paper.id, [{ role: 'ai', text: "Failed to call Gemini API." }]); }
+    } catch (err) {
+      const msg = err?.message === "API_KEY_MISSING"
+        ? "右上の「🔑 Key」ボタンから Gemini API キーを設定してください。"
+        : `Failed to call Gemini API. (${err?.message || "Unknown error"})`;
+      await updateChatForPaper(paper.id, [{ role: 'ai', text: msg }]);
+    }
     setLoading(false);
   };
 
@@ -1228,7 +1260,12 @@ function App() {
       const prompt = `This is a question regarding the paper "${selectedPaper.title}". Please answer based on the following content and recent conversation. Write your answer entirely in ${aiLanguage}. Use Markdown for clear structure and LaTeX syntax wrapped in $$...$$ for display equations and $...$ for inline variables/equations.\nContent: ${contextText}\n\nRecent Conversation:\n${recentHistory}\n\nQuestion: ${question}`;
       const responseText = await generateWithFallback(prompt, "pro");
       await updateChatForPaper(selectedPaper.id, [...newChat, { role: 'ai', text: responseText }]);
-    } catch { await updateChatForPaper(selectedPaper.id, [...newChat, { role: 'ai', text: "An error occurred." }]); }
+    } catch (err) {
+      const msg = err?.message === "API_KEY_MISSING"
+        ? "右上の「🔑 Key」ボタンから Gemini API キーを設定してください。"
+        : `An error occurred. (${err?.message || "Unknown error"})`;
+      await updateChatForPaper(selectedPaper.id, [...newChat, { role: 'ai', text: msg }]);
+    }
     setLoading(false);
   };
 
@@ -1274,7 +1311,13 @@ ${extractedText}`;
       const text = await generateWithFallback(prompt);
       setNewTitle(file.name.replace(/\.pdf$/i, ''));
       setNewAbstract(`[Extracted by Gemini]\n\n${text}`);
-    } catch (error) { alert("Failed to read PDF: " + error.message); }
+    } catch (error) {
+      if (error?.message === "API_KEY_MISSING") {
+        alert("Gemini APIキーが未設定です。左メニューの「🔑」またはAI画面の「🔑 Key」から設定してください。");
+      } else {
+        alert("Failed to read PDF: " + error.message);
+      }
+    }
     finally { setLoading(false); }
   };
 
@@ -1535,11 +1578,18 @@ ${extractedText}`;
       </div>
 
       <div style={{ marginBottom: '12px' }}>
-        <select value={aiLanguage} onChange={(e) => setAiLanguage(e.target.value)} style={{ width: '100%', padding: '8px', marginBottom: '10px', borderRadius: '4px', border: '1px solid #ccc', color: '#333', backgroundColor: '#fff', fontSize: isMobile ? '16px' : '13px' }}>
-          <option value="Japanese">AI Language: Japanese</option>
-          <option value="English">AI Language: English</option>
-          <option value="Chinese">AI Language: Chinese</option>
-        </select>
+        <div style={{ display: 'flex', gap: '6px', marginBottom: '10px' }}>
+          <select value={aiLanguage} onChange={(e) => setAiLanguage(e.target.value)} style={{ flex: 1, minWidth: 0, padding: '8px', borderRadius: '4px', border: '1px solid #ccc', color: '#333', backgroundColor: '#fff', fontSize: isMobile ? '16px' : '13px' }}>
+            <option value="Japanese">AI Language: Japanese</option>
+            <option value="English">AI Language: English</option>
+            <option value="Chinese">AI Language: Chinese</option>
+          </select>
+          <button
+            onClick={handleConfigureGeminiKey}
+            title={hasGeminiKey ? "Gemini APIキー設定済み（クリックで変更・削除）" : "Gemini APIキー未設定（クリックして設定）"}
+            style={{ padding: '0 9px', borderRadius: '4px', border: hasGeminiKey ? '1px solid #28a745' : '1px solid #d9534f', backgroundColor: hasGeminiKey ? '#e6f4ea' : '#fdecea', color: hasGeminiKey ? '#137333' : '#c5221f', cursor: 'pointer', fontSize: '13px', fontWeight: 'bold', flexShrink: 0 }}
+          >🔑</button>
+        </div>
         <button
           onClick={() => {
             setIsAdding(true); setIsMobileMenuOpen(false); setSelectedPaper(null);
@@ -1665,7 +1715,14 @@ ${extractedText}`;
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, padding: isMobile ? '10px' : '12px 16px', boxSizing: 'border-box', textAlign: 'left' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #eee', paddingBottom: '6px', marginBottom: '6px', gap: '8px' }}>
         <h3 style={{ margin: 0, fontSize: '14px', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>🤖 AI Assistant — {selectedPaper?.title}</h3>
-        <button onClick={() => selectedPaper && runInitialSummary(selectedPaper)} disabled={loading} style={{ background: 'none', border: '1px solid #ddd', borderRadius: '4px', padding: '2px 7px', fontSize: '11px', color: '#555', cursor: 'pointer', flexShrink: 0 }}>↻ Reset</button>
+        <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+          <button
+            onClick={handleConfigureGeminiKey}
+            style={{ background: hasGeminiKey ? '#e6f4ea' : '#fdecea', border: hasGeminiKey ? '1px solid #28a745' : '1px solid #d9534f', borderRadius: '4px', padding: '2px 7px', fontSize: '11px', color: hasGeminiKey ? '#137333' : '#c5221f', cursor: 'pointer', fontWeight: 'bold' }}
+            title="Set Gemini API Key (stored locally in this browser)"
+          >🔑 Key</button>
+          <button onClick={() => selectedPaper && runInitialSummary(selectedPaper)} disabled={loading} style={{ background: 'none', border: '1px solid #ddd', borderRadius: '4px', padding: '2px 7px', fontSize: '11px', color: '#555', cursor: 'pointer' }}>↻ Reset</button>
+        </div>
       </div>
       <div style={{ flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '4px 0' }}>
         {chat.map((msg, i) => (
